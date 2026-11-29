@@ -1,37 +1,84 @@
-@apiserver=http://localhost:3000
+@apiserver = http://localhost:3000
+@username = demo
+@password = demo
 
-### Test GET /todos expected result list of todos, status code 200
+### Public index
+GET {{apiserver}}/
+
+### Log in; REST Client stores the HTTP-only refresh cookie
+# @name login
+POST {{apiserver}}/login
+Content-Type: application/json
+
+{
+  "username": "{{username}}",
+  "password": "{{password}}"
+}
+
+@accessToken = {{login.response.body.accessToken}}
+
+### List todos (access token required)
 GET {{apiserver}}/todos
+Authorization: Bearer {{accessToken}}
 
-### Test GET /todos expected result status code 200
+### Filter todos by state
 GET {{apiserver}}/todos?state=todo
+Authorization: Bearer {{accessToken}}
 
-### Test GET /todos/:id that does not exist => 404
-GET {{apiserver}}/todos/1010
+### Get a missing todo
+GET {{apiserver}}/todos/nonexistent-todo-id
+Authorization: Bearer {{accessToken}}
 
-### POST a new todo item => expected status code 201
-POST {{apiserver}}/todos
+### Create a user (access token required)
+POST {{apiserver}}/users
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {
-    "title": "Finish the weekly assignment",
-    "description": "The current assignment is nr 4",
-    "state": "todo" 
+  "username": "test-user-{{$guid}}",
+  "password": "test-user-password"
 }
 
-### POST a new todo item => expected status code 400
+### Create a todo
+# @name createTodo
 POST {{apiserver}}/todos
-Content-Type: application/json
-
-    "title": "Finish the weekly assignment",
-    "description": "The current assignment is nr 4",
-    "state": "todo" 
-}
-
-### PUT a change to a todo item
-PUT {{apiserver}}/todos/7ba70388-2eca-427d-b5d9-8a4670b57f04
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {
-    "state": "done"
+  "title": "Finish the weekly assignment",
+  "description": "The current assignment is nr 4"
 }
+
+@todoId = {{createTodo.response.body.id}}
+
+### Update the created todo
+PUT {{apiserver}}/todos/{{todoId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "title": "Finish the weekly assignment",
+  "description": "The assignment is complete",
+  "state": "done"
+}
+
+### Refresh access token using the HTTP-only refresh cookie
+# @name refresh
+POST {{apiserver}}/refresh
+
+@refreshedAccessToken = {{refresh.response.body.accessToken}}
+
+### Use the refreshed access token
+GET {{apiserver}}/todos
+Authorization: Bearer {{refreshedAccessToken}}
+
+### Delete the created todo
+DELETE {{apiserver}}/todos/{{todoId}}
+Authorization: Bearer {{refreshedAccessToken}}
+
+### Log out and invalidate the refresh token
+POST {{apiserver}}/logout
+
+### Refresh after logout should return 401
+POST {{apiserver}}/refresh

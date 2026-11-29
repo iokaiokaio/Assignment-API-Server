@@ -1,5 +1,6 @@
 import express from 'express'
 import { getTodos, getTodoById, createTodo, updateTodo, deleteTodo, getTodosbyState, toCsv } from '../services/todos.js'
+import { createUser } from '../services/users.js'
 
 const router = express.Router()
 const todoStates = ['todo', 'doing', 'done']
@@ -52,6 +53,22 @@ router.get('/todos/:id', (req, res) => {
 router.post('/todos', (req, res) => {
   const todo = createTodo(req.body.title, req.body.description)
   res.status(201).json(todo)
+})
+
+router.post('/users', (req, res) => {
+  const { username, password } = req.body ?? {}
+  const result = createUser(username, password)
+  if (result.error === 'invalid-input') {
+    return res.status(400).json({ error: 'Username and password are required' })
+  }
+  if (result.error === 'username-exists') {
+    return res.status(409).json({ error: 'Username already exists' })
+  }
+
+  return res.status(201).json({
+    id: result.user.id,
+    username: result.user.username
+  })
 })
 
 router.put('/todos/:id', (req, res) => {

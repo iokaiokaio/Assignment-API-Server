@@ -2,17 +2,22 @@ openapi: 3.0.3
 info:
   title: Todo API
   version: 1.0.0
-  description: API for creating and managing todos.
+  description: |-
+    API for creating and managing todos. All routes are limited to 100 requests per client IP per 15 minutes; login is additionally limited to 10 attempts per client IP per 15 minutes.
+    Access tokens expire after 15 minutes. Refresh tokens expire after 7 days and are sent in an HTTP-only cookie.
 servers:
   - url: http://localhost:3000
     description: Local development server
 tags:
   - name: Todos
     description: Todo management
+  - name: Users
+    description: User management
 paths:
   /:
     get:
       summary: Check server status
+      security: []
       responses:
         '200':
           description: The server is running
@@ -24,6 +29,97 @@ paths:
                   status:
                     type: string
                     example: running
+  /login:
+    post:
+      summary: Log in and obtain an access token
+      description: Credentials are provisioned through TODO_USERNAME and TODO_PASSWORD. In non-production without configured credentials, use the demo account (demo/demo).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Login'
+      responses:
+        '200':
+          description: Login successful; the refresh token is set in an HTTP-only cookie
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+              description: HTTP-only refreshToken cookie with a seven-day lifetime
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: Invalid username or password
+        '429':
+          description: Too many login attempts
+        '503':
+          description: No users are configured
+  /refresh:
+    post:
+      summary: Refresh the access token
+      description: Rotates the refresh token cookie and returns a new access token.
+      security:
+        - RefreshCookie: []
+      responses:
+        '200':
+          description: A new access token; the rotated refresh token is set in an HTTP-only cookie
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+              description: Rotated HTTP-only refreshToken cookie with a seven-day lifetime
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: Missing, invalid, expired, or previously used refresh token
+  /logout:
+    post:
+      summary: Log out
+      description: Invalidates the refresh token and clears its cookie.
+      security:
+        - RefreshCookie: []
+      responses:
+        '204':
+          description: Logged out; the refresh token cookie is cleared
+  /users:
+    post:
+      tags:
+        - Users
+      summary: Create a user
+      description: Requires a valid access token. The password is stored as a salted hash and is not returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUser'
+      responses:
+        '201':
+          description: The user was created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: Username and password are required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Missing, invalid, or expired access token
+        '409':
+          description: Username already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /todos:
     get:
       tags:
@@ -67,6 +163,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '401':
+          description: Missing, invalid, or expired access token
     post:
       tags:
         - Todos
@@ -87,6 +185,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Todo'
+        '401':
+          description: Missing, invalid, or expired access token
   /todos/state:
     get:
       tags:
@@ -112,6 +212,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Todo'
+        '401':
+          description: Missing, invalid, or expired access token
         '400':
           description: The state parameter is missing or invalid
           content:
@@ -138,6 +240,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Todo'
+        '401':
+          description: Missing, invalid, or expired access token
         '404':
           description: Todo not found
           content:
@@ -165,6 +269,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Todo'
+        '401':
+          description: Missing, invalid, or expired access token
         '404':
           description: Todo not found
           content:
@@ -186,6 +292,8 @@ paths:
                   message:
                     type: string
                     example: Todo deleted
+        '401':
+          description: Missing, invalid, or expired access token
         '404':
           description: Todo not found
           content:
@@ -193,7 +301,71 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    RefreshCookie:
+      type: apiKey
+      in: cookie
+      name: refreshToken
   schemas:
+    User:
+      type: object
+      required:
+        - id
+        - username
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+    CreateUser:
+      type: object
+      required:
+        - username
+        - password
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+    Login:
+      type: object
+      required:
+        - username
+        - password
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+    TokenResponse:
+      type: object
+      required:
+        - accessToken
+        - tokenType
+        - expiresIn
+      properties:
+        accessToken:
+          type: string
+          description: JWT access token, valid for 15 minutes
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+          example: 900
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          example: Todo not found
     Todo:
       type: object
       required:
@@ -259,9 +431,5 @@ components:
             - todo
             - doing
             - done
-    Error:
-      type: object
-      properties:
-        error:
-          type: string
-          example: Todo not found
+security:
+  - BearerAuth: []

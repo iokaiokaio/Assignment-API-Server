@@ -8,21 +8,39 @@ import {
   getTodosbyState,
   updateTodo
 } from '../src/services/todos.js'
+import { createUser } from '../src/services/users.js'
+import { users } from '../src/db/db.js'
+import { verifyUserPassword } from '../src/services/auth.js'
 
 let createdTodoIds = []
+let createdUserIds = []
 
 beforeEach(() => {
   createdTodoIds = []
+  createdUserIds = []
 })
 
 afterEach(() => {
   createdTodoIds.forEach(id => deleteTodo(id))
+  createdUserIds.forEach(id => {
+    const userIndex = users.findIndex(user => user.id === id)
+    if (userIndex !== -1) {
+      users.splice(userIndex, 1)
+    }
+  })
 })
 
 function makeTodo(title = 'Unit test todo', description = 'Created in a unit test') {
   const todo = createTodo(title, description)
   createdTodoIds.push(todo.id)
   return todo
+}
+
+function makeUser(username = 'unit-test-user', password = 'unit-test-password') {
+  const result = createUser(username, password)
+  assert.ok(result.user)
+  createdUserIds.push(result.user.id)
+  return result.user
 }
 
 describe('Todo queries', () => {
@@ -101,5 +119,34 @@ describe('Todo deletion', () => {
 
   test('returns false when deleting a missing todo', () => {
     assert.equal(deleteTodo('missing-todo-id'), false)
+  })
+})
+
+describe('User services', () => {
+  test('creates a user with a hashed password', () => {
+    const user = makeUser('  unit-test-user  ')
+
+    assert.equal(user.username, 'unit-test-user')
+    assert.equal(user.password, undefined)
+    assert.notEqual(user.passwordHash, 'unit-test-password')
+    assert.equal(verifyUserPassword(user, 'unit-test-password'), true)
+  })
+
+  test('rejects missing credentials and duplicate usernames', () => {
+    const user = makeUser()
+
+    assert.deepEqual(createUser(' ', 'password'), { error: 'invalid-input' })
+    assert.deepEqual(createUser('another-user', ' '), { error: 'invalid-input' })
+    assert.deepEqual(
+      createUser(user.username, 'another-password'),
+      { error: 'username-exists' }
+    )
+  })
+
+  test('rejects incorrect or non-string passwords', () => {
+    const user = makeUser()
+
+    assert.equal(verifyUserPassword(user, 'wrong-password'), false)
+    assert.equal(verifyUserPassword(user, undefined), false)
   })
 })

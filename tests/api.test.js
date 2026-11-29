@@ -1,9 +1,47 @@
-import { afterEach, beforeEach, describe, test } from 'node:test'
+import { after, afterEach, before, beforeEach, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import request from 'supertest'
+import supertest from 'supertest'
 import app from '../src/app.js'
+import { addUser, users } from '../src/db/db.js'
 
 let createdTodoIds = []
+let accessToken
+const testPassword = 'api-test-password'
+let testUser
+
+function request(app) {
+  const client = supertest(app)
+  return {
+    get(path) {
+      return client.get(path).set('Authorization', `Bearer ${accessToken}`)
+    },
+    post(path) {
+      return client.post(path).set('Authorization', `Bearer ${accessToken}`)
+    },
+    put(path) {
+      return client.put(path).set('Authorization', `Bearer ${accessToken}`)
+    },
+    delete(path) {
+      return client.delete(path).set('Authorization', `Bearer ${accessToken}`)
+    }
+  }
+}
+
+before(async () => {
+  testUser = addUser('api-test-user', testPassword)
+  const response = await supertest(app)
+    .post('/login')
+    .send({ username: testUser.username, password: testPassword })
+    .expect(200)
+  accessToken = response.body.accessToken
+})
+
+after(() => {
+  const userIndex = users.indexOf(testUser)
+  if (userIndex !== -1) {
+    users.splice(userIndex, 1)
+  }
+})
 
 beforeEach(() => {
   createdTodoIds = []
@@ -181,5 +219,135 @@ describe('DELETE /todos/:id', () => {
     await request(app)
       .delete('/todos/nonexistent-todo-id')
       .expect(404)
+  })
+})
+
+describe('JWT authentication', () => {
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    !process.env.TODO_USERNAME &&
+    !process.env.TODO_PASSWORD
+  ) {
+    test('provides a development-only demo account', async () => {
+      const response = await supertest(app)
+        .post('/login')
+        .send({ username: 'demo', password: 'demo' })
+        .expect(200)
+
+      assert.ok(response.body.accessToken)
+    })
+  }
+
+  test('requires an access token for todo and documentation endpoints', async () => {
+    await supertest(app).get('/todos').expect(401)
+    await supertest(app).get('/doc/openapi.yaml').expect(401)
+  })
+
+  test('allows the index without an access token', async () => {
+    await supertest(app).get('/').expect(200)
+  })
+
+  test('returns an access token and an HTTP-only refresh cookie on login', async () => {
+    const response = await supertest(app)
+      .post('/login')
+      .send({ username: testUser.username, password: testPassword })
+      .expect(200)
+
+    assert.equal(response.body.tokenType, 'Bearer')
+    assert.equal(response.body.expiresIn, 900)
+    assert.ok(response.body.accessToken)
+    assert.match(response.headers['set-cookie'][0], /HttpOnly/i)
+    assert.match(response.headers['set-cookie'][0], /refreshToken=/)
+  })
+
+  test('rotates refresh tokens and rejects reuse of the previous token', async () => {
+    const login = await supertest(app)
+      .post('/login')
+      .send({ username: testUser.username, password: testPassword })
+      .expect(200)
+    const oldCookie = login.headers['set-cookie'][0].split(';')[0]
+
+    const refreshed = await supertest(app)
+      .post('/refresh')
+      .set('Cookie', oldCookie)
+      .expect(200)
+
+    assert.ok(refreshed.body.accessToken)
+    assert.notEqual(refreshed.body.accessToken, login.body.accessToken)
+    await supertest(app)
+      .post('/refresh')
+      .set('Cookie', oldCookie)
+      .expect(401)
+  })
+
+  test('logout invalidates the refresh token', async () => {
+    const login = await supertest(app)
+      .post('/login')
+      .send({ username: testUser.username, password: testPassword })
+      .expect(200)
+    const cookie = login.headers['set-cookie'][0].split(';')[0]
+
+    await supertest(app)
+      .post('/logout')
+      .set('Cookie', cookie)
+      .expect(204)
+    await supertest(app)
+      .post('/refresh')
+      .set('Cookie', cookie)
+      .expect(401)
+  })
+
+  test('creates a protected user without returning the password', async () => {
+    await supertest(app)
+      .post('/users')
+      .send({ username: 'unauthorized-user', password: 'secret' })
+      .expect(401)
+    await request(app)
+      .post('/users')
+      .send({ username: '', password: 'secret' })
+      .expect(400)
+
+    const username = `created-user-${Date.now()}`
+    let createdUser
+    try {
+      const response = await request(app)
+        .post('/users')
+        .send({ username, password: 'new-user-password' })
+        .expect(201)
+
+      assert.equal(response.body.username, username)
+      assert.ok(response.body.id)
+      assert.equal(response.body.password, undefined)
+      assert.equal(response.body.passwordHash, undefined)
+
+      createdUser = users.find(user => user.username === username)
+      assert.ok(createdUser)
+      assert.equal(typeof createdUser.passwordHash, 'string')
+
+      await request(app)
+        .post('/users')
+        .send({ username, password: 'another-password' })
+        .expect(409)
+
+      const login = await supertest(app)
+        .post('/login')
+        .send({ username, password: 'new-user-password' })
+        .expect(200)
+      assert.ok(login.body.accessToken)
+    } finally {
+      if (createdUser) {
+        users.splice(users.indexOf(createdUser), 1)
+      }
+    }
+  })
+
+  test('limits repeated login attempts', async () => {
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, () => supertest(app)
+        .post('/login')
+        .send({ username: 'invalid', password: 'invalid' }))
+    )
+
+    assert.ok(responses.some(response => response.status === 429))
   })
 })
